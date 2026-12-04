@@ -1,0 +1,120 @@
+name: Build GROUPTRACK MOVIL
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Aplicar marca GROUPTRACK MOVIL
+        run: |
+          pip install pillow numpy
+          python3 - <<'PY'
+          import re, os
+          from pathlib import Path
+          from PIL import Image
+          import numpy as np
+
+          NAME = "GROUPTRACK MOVIL"
+          APPID = "com.grouptrackgps.movil"
+          URL = "https://s3.grouptrackgps.com"
+          repo = Path(".")
+          log = []
+
+          # --- applicationId (no se toca namespace)
+          for n in ("build.gradle.kts", "build.gradle"):
+              f = repo / "android/app" / n
+              if f.exists():
+                  t = f.read_text()
+                  new, c = re.subn(r'(applicationId\s*=?\s*)["\'][^"\']+["\']',
+                                   lambda m: f'{m.group(1)}"{APPID}"', t)
+                  if c:
+                      f.write_text(new); log.append("applicationId OK")
+
+          # --- nombre visible
+          m = repo / "android/app/src/main/AndroidManifest.xml"
+          t = m.read_text()
+          new, c = re.subn(r'android:label="[^"]*"', f'android:label="{NAME}"', t, count=1)
+          m.write_text(new); log.append(f"label OK ({c})")
+
+          # --- textos y URL por defecto
+          url_re = re.compile(r'https?://demo\d*\.traccar\.org(?::\d+)?')
+          for f in list(Path("lib").rglob("*.dart")) + list(Path("lib").rglob("*.arb")):
+              t = f.read_text()
+              new = url_re.sub(URL, t.replace("Traccar Client", NAME))
+              if new != t:
+                  f.write_text(new); log.append(f"textos: {f}")
+
+          # --- iconos desde grouptrack-logo.png
+          im = Image.open("grouptrack-logo.png").convert("RGB")
+          a = np.array(im).astype(int)
+          mask = a.sum(axis=2) < 740
+          rows = np.where(mask.any(axis=1))[0]
+          prev = start = rows[0]; end = None
+          for r in rows[1:]:
+              if r - prev > im.height * 0.012:
+                  end = prev; break
+              prev = r
+          end = end if end is not None else rows[-1]
+          sub = mask[start:end + 1]
+          cols = np.where(sub.any(axis=0))[0]
+          mark = im.crop((cols[0], start, cols[-1] + 1, end + 1))
+
+          def square(img, size, pad):
+              w, h = img.size
+              s = int(max(w, h) * (1 + 2 * pad))
+              c = Image.new("RGB", (s, s), (255, 255, 255))
+              c.paste(img, ((s - w) // 2, (s - h) // 2))
+              return c.resize((size, size), Image.LANCZOS)
+
+          res = repo / "android/app/src/main/res"
+          base = square(mark, 1024, 0.10)
+          for k, v in {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}.items():
+              d = res / f"mipmap-{k}"; d.mkdir(parents=True, exist_ok=True)
+              base.resize((v, v), Image.LANCZOS).save(d / "ic_launcher.png")
+              if (d / "ic_launcher_round.png").exists():
+                  base.resize((v, v), Image.LANCZOS).save(d / "ic_launcher_round.png")
+
+          fgd = res / "drawable-nodpi"; fgd.mkdir(parents=True, exist_ok=True)
+          m2 = mark.copy(); m2.thumbnail((280, 280), Image.LANCZOS)
+          fg = Image.new("RGB", (432, 432), (255, 255, 255))
+          fg.paste(m2, ((432 - m2.width) // 2, (432 - m2.height) // 2))
+          fg.save(fgd / "ic_launcher_foreground.png")
+          any26 = res / "mipmap-anydpi-v26"; any26.mkdir(parents=True, exist_ok=True)
+          xml = ('<?xml version="1.0" encoding="utf-8"?>\n'
+                 '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
+                 '<background android:drawable="@android:color/white"/>\n'
+                 '<foreground android:drawable="@drawable/ic_launcher_foreground"/>\n'
+                 '</adaptive-icon>\n')
+          for n in ("ic_launcher.xml", "ic_launcher_round.xml"):
+              (any26 / n).write_text(xml)
+          log.append("iconos OK")
+          print("\n".join(log))
+          PY
+          echo "---- applicationId actual:"
+          grep -rn "applicationId" android/app/build.gradle* || true
+          echo "---- google-services.json presente?"
+          ls android/app/google-services.json 2>/dev/null || echo "no"
+
+      - name: Compilar APK
+        run: |
+          flutter pub get
+          flutter build apk --release
+
+      - name: Subir APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: GROUPTRACK-MOVIL-apk
+          path: build/app/outputs/flutter-apk/app-release.apk

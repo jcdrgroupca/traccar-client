@@ -108,10 +108,19 @@ jobs:
           echo "---- google-services.json presente?"
           ls android/app/google-services.json 2>/dev/null || echo "no"
 
-      - name: Compilar APK
+      - name: Compilar APK (con reintentos)
         run: |
           flutter pub get
-          flutter build apk --release --android-skip-build-dependency-validation
+          for i in 1 2 3 4; do
+            echo "=== Intento $i de 4 ==="
+            if flutter build apk --release --android-skip-build-dependency-validation; then
+              exit 0
+            fi
+            echo "Fallo. Esperando 90 segundos antes de reintentar..."
+            sleep 90
+          done
+          echo "Los 4 intentos fallaron"
+          exit 1
 
       - name: Subir APK
         uses: actions/upload-artifact@v4
